@@ -1,11 +1,16 @@
-<div align="center">
+# Fire Counsel Document Intelligence Engine
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Standalone, private review workspace for receiving, extracting and correcting legal or academic documents. Engine approval and Fire Counsel's independent approval are separate gates; the engine only submits administrator-approved material to the future Fire Counsel intake contract. A durable receipt is not publication approval.
 
-  <h1>Built with AI Studio</h2>
+## Local commands
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+- `npm install`
+- `npm run dev` — Vite UI; it uses the API unless `VITE_DEMO_MODE=true` is explicitly set.
+- `npm run dev:worker` — local Worker with the development-only copy-text mock provider. Configure disposable engine resources before API-backed use.
+- `npm run typecheck`, `npm test`, `npm run build` — tests include an in-memory PGlite Worker lifecycle using synthetic documents and mocked R2, queue, provider, and Fire Counsel services.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+See [`apps/api/README.md`](apps/api/README.md) for environment, free-tier cost guard, and pre-deployment requirements. The separate Neon migration is [`apps/api/migrations/0001_engine.sql`](apps/api/migrations/0001_engine.sql).
 
-</div>
+## Current limitations
+
+Google Drive recursive intake is not implemented; the scheduled poller is intentionally a no-op. Provider usage is disabled unless an engine administrator explicitly opens the cost guard; free quotas and monthly spend are not enforced or guaranteed. The Fire Counsel HMAC/idempotency endpoint is a future integration contract, not a deployed destination. No production database, credentials, or services are configured by this repository.

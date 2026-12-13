@@ -1,0 +1,58 @@
+import { createApp } from './app';
+import type { EngineBindings, ExecutionContextLike, MessageBatchLike, ProcessingMessage, ScheduledControllerLike } from './env';
+import { processDocumentMessage } from './services/processor';
+import { pollDriveSources } from './integrations/google-drive';
+import { getDatabase } from './db/client';
+import { documents } from './db/schema';
+import { eq } from 'drizzle-orm';
+import { recordEvent } from './services/events';
+import { recoverStaleJobs } from './services/recovery';
+import { safeErrorDiagnostics } from './utils/errors';
+
+const app = createApp();
+
+export default {
+  fetch: app.fetch,
+  async queue(batch: MessageBatchLike<ProcessingMessage>, env: EngineBindings, _ctx: ExecutionContextLike) {
+    for (const message of batch.messages) {
+      try {
+        await processDocumentMessage(message.body, env);
+        message.ack();
+      } catch (error) {
+        // Release the processing lease so the queue's own retry (or the scheduled
+        // recovery job) can reclaim this job. Without this, the re-delivered message
+        // fails its claim because the lease is still held, wasting retries and leaving
+        // the document stuck in `processing` until the lease expires.
+        try {
+          const db = getDatabase(env);
+          await db.update(documents).set({ leaseToken: null, leaseUntil: null, status: 'queued' }).where(eq(documents.id, message.body.documentId));
+        } catch { /* best-effort; the scheduled recovery job will reclaim the lease */ }
+        const code = error instanceof Error && 'code' in error ? String((error as Error & { code?: string }).code).slice(0, 80) : 'PROCESSING_FAILED';
+        console.error('Document job failed safely', { documentId: message.body.documentId, code });
+        if (message.attempts >= 4) {
+          const db = getDatabase(env);
+          await db.update(documents).set({ status: 'failed', lastErrorCode: code, leaseToken: null, leaseUntil: null, updatedAt: new Date() }).where(eq(documents.id, message.body.documentId));
+          await recordEvent(db, { documentId: message.body.documentId, eventType: 'processing_failed', message: 'Bounded processing retries were exhausted; a human can inspect and retry this job.', details: { code, attempts: message.attempts } });
+          message.ack();
+        } else {
+          message.retry({ delaySeconds: Math.min(30 * 2 ** Math.min(message.attempts, 5), 900) });
+        }
+      }
+    }
+  },
+  async scheduled(_event: ScheduledControllerLike, env: EngineBindings, ctx: ExecutionContextLike) {
+    const tasks = [
+      { name: 'drive_poll', run: () => pollDriveSources(env) },
+      { name: 'stale_job_recovery', run: () => recoverStaleJobs(env) },
+    ];
+    ctx.waitUntil(Promise.all(tasks.map(async ({ name, run }) => {
+      try {
+        await run();
+      } catch (error) {
+        // Catch scheduled failures to prevent an unhandled cron exception. Log only
+        // the task and safe error identifiers; never log SQL, parameters, or secrets.
+        console.error('Scheduled engine task failed', { task: name, ...safeErrorDiagnostics(error) });
+      }
+    })));
+  },
+};
